@@ -361,5 +361,54 @@ await route();
 window.addEventListener("pagehide",flushDraft);document.addEventListener("visibilitychange",()=>{if(document.hidden)flushDraft()});
 })();
 </script>
+  <script>
+(()=>{
+const wrap=document.querySelector("#home .wrap");
+const box=document.createElement("div");
+box.style.cssText="margin:0 0 18px";
+const info=document.createElement("div");
+info.style.cssText="font-weight:700;font-size:13px;color:var(--mut);text-align:center;margin-bottom:8px;white-space:pre-wrap";
+const btn=t=>{const b=document.createElement("button");b.className="btn";b.style.cssText="display:block;width:100%;margin-bottom:8px";b.textContent=t;box.appendChild(b);return b};
+box.appendChild(info);
+const make=btn("Сделать копию"),load=btn("Восстановить из копии");
+const pick=document.createElement("input");pick.type="file";pick.accept=".json,application/json";pick.hidden=true;box.appendChild(pick);
+wrap.insertBefore(box,document.getElementById("pills"));
+const fail=e=>{info.textContent="⚠️ Ошибка: "+((e&&e.message)||e)+"\nНичего не очищайте, перезагрузите телефон."};
+const open=()=>new Promise((res,rej)=>{
+const r=indexedDB.open("mathlib",1);
+r.onupgradeneeded=()=>{r.result.createObjectStore("entries",{keyPath:"id"});r.result.createObjectStore("drafts",{keyPath:"k"})};
+r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);
+setTimeout(()=>rej(new Error("база не отвечает")),5000)});
+const all=(d,s)=>new Promise((res,rej)=>{const q=d.transaction(s).objectStore(s).getAll();q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)});
+const toURL=b=>new Promise((res,rej)=>{const f=new FileReader();f.onload=()=>res(f.result);f.onerror=()=>rej(f.error);f.readAsDataURL(b)});
+const pack=list=>Promise.all(list.map(async e=>({...e,blob:e.blob?await toURL(e.blob):null})));
+const unpack=list=>Promise.all(list.map(async e=>({...e,blob:e.blob?await (await fetch(e.blob)).blob():null})));
+let file=null;
+open().then(async d=>{info.textContent="Записей в базе: "+(await all(d,"entries")).length}).catch(e=>{fail(e);document.getElementById("send").disabled=true});
+make.onclick=async()=>{try{
+if(file){
+if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file]})}
+else{const a=document.createElement("a");a.href=URL.createObjectURL(file);a.download=file.name;a.click()}
+file=null;make.textContent="Сделать копию";return}
+const d=await open(),e=await all(d,"entries"),dr=await all(d,"drafts");
+if(!e.length&&!dr.length){info.textContent="Копировать пока нечего";return}
+file=new File([JSON.stringify({entries:await pack(e),drafts:await pack(dr)})],"math-"+new Date().toISOString().slice(0,10)+".json",{type:"application/json"});
+make.textContent="Нажмите ещё раз: сохранить в Файлы";
+}catch(e){if(e.name!=="AbortError")fail(e)}};
+load.onclick=()=>pick.click();
+pick.onchange=async()=>{try{
+const f=pick.files[0];if(!f)return;
+const j=JSON.parse(await f.text());
+const data={entries:await unpack(j.entries),drafts:await unpack(j.drafts||[])};
+const d=await open();
+for(const [s,k] of [["entries","id"],["drafts","k"]]){
+const have=new Set((await all(d,s)).map(x=>x[k]));
+await new Promise((res,rej)=>{const t=d.transaction(s,"readwrite");
+data[s].filter(x=>!have.has(x[k])).forEach(x=>t.objectStore(s).add(x));
+t.oncomplete=res;t.onerror=t.onabort=()=>rej(t.error)})}
+location.reload();
+}catch(e){fail(e)}};
+})();
+</script>
 </body>
 </html>
