@@ -363,51 +363,140 @@ window.addEventListener("pagehide",flushDraft);document.addEventListener("visibi
 </script>
   <script>
 (()=>{
+"use strict";
 const wrap=document.querySelector("#home .wrap");
 const box=document.createElement("div");
 box.style.cssText="margin:0 0 18px";
 const info=document.createElement("div");
 info.style.cssText="font-weight:700;font-size:13px;color:var(--mut);text-align:center;margin-bottom:8px;white-space:pre-wrap";
-const btn=t=>{const b=document.createElement("button");b.className="btn";b.style.cssText="display:block;width:100%;margin-bottom:8px";b.textContent=t;box.appendChild(b);return b};
-box.appendChild(info);
-const make=btn("Сделать копию"),load=btn("Восстановить из копии");
-const pick=document.createElement("input");pick.type="file";pick.accept=".json,application/json";pick.hidden=true;box.appendChild(pick);
+const make=document.createElement("button");
+make.className="btn";make.style.cssText="display:block;width:100%;margin-bottom:8px";
+make.textContent="Создать резервную копию";
+const load=document.createElement("button");
+load.className="btn";load.style.cssText="display:block;width:100%;margin-bottom:8px";
+load.textContent="Восстановить из копии";
+const pick=document.createElement("input");
+pick.type="file";pick.accept=".json,application/json";pick.hidden=true;
+box.append(info,make,load,pick);
 wrap.insertBefore(box,document.getElementById("pills"));
-const fail=e=>{info.textContent="⚠️ Ошибка: "+((e&&e.message)||e)+"\nНичего не очищайте, перезагрузите телефон."};
-const open=()=>new Promise((res,rej)=>{
-const r=indexedDB.open("mathlib",1);
-r.onupgradeneeded=()=>{r.result.createObjectStore("entries",{keyPath:"id"});r.result.createObjectStore("drafts",{keyPath:"k"})};
-r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);
-setTimeout(()=>rej(new Error("база не отвечает")),5000)});
-const all=(d,s)=>new Promise((res,rej)=>{const q=d.transaction(s).objectStore(s).getAll();q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)});
-const toURL=b=>new Promise((res,rej)=>{const f=new FileReader();f.onload=()=>res(f.result);f.onerror=()=>rej(f.error);f.readAsDataURL(b)});
-const pack=list=>Promise.all(list.map(async e=>({...e,blob:e.blob?await toURL(e.blob):null})));
-const unpack=list=>Promise.all(list.map(async e=>({...e,blob:e.blob?await (await fetch(e.blob)).blob():null})));
-let file=null;
-open().then(async d=>{info.textContent="Записей в базе: "+(await all(d,"entries")).length}).catch(e=>{fail(e);document.getElementById("send").disabled=true});
-make.onclick=async()=>{try{
-if(file){
-if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file]})}
-else{const a=document.createElement("a");a.href=URL.createObjectURL(file);a.download=file.name;a.click()}
-file=null;make.textContent="Сделать копию";return}
-const d=await open(),e=await all(d,"entries"),dr=await all(d,"drafts");
-if(!e.length&&!dr.length){info.textContent="Копировать пока нечего";return}
-file=new File([JSON.stringify({entries:await pack(e),drafts:await pack(dr)})],"math-"+new Date().toISOString().slice(0,10)+".json",{type:"application/json"});
-make.textContent="Нажмите ещё раз: сохранить в Файлы";
-}catch(e){if(e.name!=="AbortError")fail(e)}};
-load.onclick=()=>pick.click();
-pick.onchange=async()=>{try{
-const f=pick.files[0];if(!f)return;
-const j=JSON.parse(await f.text());
-const data={entries:await unpack(j.entries),drafts:await unpack(j.drafts||[])};
-const d=await open();
-for(const [s,k] of [["entries","id"],["drafts","k"]]){
-const have=new Set((await all(d,s)).map(x=>x[k]));
-await new Promise((res,rej)=>{const t=d.transaction(s,"readwrite");
-data[s].filter(x=>!have.has(x[k])).forEach(x=>t.objectStore(s).add(x));
-t.oncomplete=res;t.onerror=t.onabort=()=>rej(t.error)})}
-location.reload();
-}catch(e){fail(e)}};
+let busy=false;
+const showError=e=>{
+ console.error("Backup error:",e);
+ info.textContent="⚠️ Ошибка: "+(e&&e.message?e.message:String(e))+"\nТекущие записи не удалялись. Не очищайте данные браузера.";
+};
+const setBusy=v=>{busy=v;make.disabled=v;load.disabled=v;make.textContent=v?"Подготовка копии…":"Создать резервную копию"};
+const openDBSafe=()=>new Promise((resolve,reject)=>{
+ const r=indexedDB.open("mathlib");
+ r.onupgradeneeded=()=>{
+  const d=r.result;
+  if(!d.objectStoreNames.contains("entries"))d.createObjectStore("entries",{keyPath:"id"});
+  if(!d.objectStoreNames.contains("drafts"))d.createObjectStore("drafts",{keyPath:"k"});
+ };
+ r.onsuccess=()=>resolve(r.result);
+ r.onerror=()=>reject(r.error||new Error("Не удалось открыть базу данных"));
+ r.onblocked=()=>reject(new Error("База занята другой вкладкой. Закройте другие вкладки сайта и повторите."));
+});
+const readAll=(d,names)=>new Promise((resolve,reject)=>{
+ let tx;
+ try{
+  tx=d.transaction(names,"readonly");
+  const result={};
+  names.forEach(name=>{
+   const q=tx.objectStore(name).getAll();
+   q.onsuccess=()=>result[name]=q.result||[];
+   q.onerror=()=>{try{tx.abort()}catch(_){}};
+  });
+  tx.oncomplete=()=>resolve(result);
+  tx.onerror=()=>reject(tx.error||new Error("Не удалось прочитать базу"));
+  tx.onabort=()=>reject(tx.error||new Error("Чтение базы отменено"));
+ }catch(e){reject(e)}
+});
+const blobToURL=blob=>new Promise((resolve,reject)=>{
+ if(blob==null){resolve(null);return}
+ if(!(blob instanceof Blob)){reject(new Error("Неизвестный формат изображения в базе"));return}
+ const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.readAsDataURL(blob);
+});
+const pack=items=>Promise.all(items.map(async item=>({...item,blob:await blobToURL(item.blob)})));
+const unpackBlob=async value=>{
+ if(value==null)return null;
+ if(typeof value!=="string"||!/^data:[^,]*;base64,/.test(value))throw new Error("Повреждённые данные изображения в копии");
+ const r=await fetch(value);if(!r.ok)throw new Error("Не удалось прочитать изображение из копии");return r.blob();
+};
+const unpack=items=>Promise.all(items.map(async item=>{
+ if(!item||typeof item!=="object"||Array.isArray(item))throw new Error("В копии найдена повреждённая запись");
+ return {...item,blob:await unpackBlob(item.blob)};
+}));
+const download=file=>{
+ const url=URL.createObjectURL(file),a=document.createElement("a");
+ a.href=url;a.download=file.name;a.style.display="none";document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),60000);
+};
+const showCount=async()=>{
+ let d;
+ try{d=await openDBSafe();const x=await readAll(d,["entries","drafts"]);
+  info.textContent="В базе: "+x.entries.length+" записей и "+x.drafts.length+" черновиков. Копия включает текст и фотографии.";
+ }catch(e){showError(e)}finally{if(d)d.close()}
+};
+make.onclick=async()=>{
+ if(busy)return;setBusy(true);let d;
+ try{
+  d=await openDBSafe();
+  const x=await readAll(d,["entries","drafts"]);
+  const backup={format:"mathlib-backup",version:2,createdAt:new Date().toISOString(),
+   entries:await pack(x.entries),drafts:await pack(x.drafts)};
+  const file=new File([JSON.stringify(backup)],"mathlib-backup-"+new Date().toISOString().slice(0,10)+".json",{type:"application/json"});
+  if(!file.size)throw new Error("Получился пустой файл");
+  download(file);
+  info.textContent="✓ Копия создана: "+x.entries.length+" записей и "+x.drafts.length+
+   " черновиков, включая фотографии. Файл находится в загрузках — прикрепите его к сообщению в Telegram.";
+ }catch(e){showError(e)}finally{if(d)d.close();setBusy(false)}
+};
+load.onclick=()=>{if(!busy)pick.click()};
+pick.onchange=async()=>{
+ const file=pick.files&&pick.files[0];if(!file||busy)return;setBusy(true);let d;
+ try{
+  if(file.size>500*1024*1024)throw new Error("Файл больше допустимого лимита 500 МБ");
+  const j=JSON.parse(await file.text());
+  if(!j||typeof j!=="object"||!Array.isArray(j.entries)||!Array.isArray(j.drafts||[]))
+   throw new Error("Это не резервная копия сайта или файл повреждён");
+  if(j.format&&j.format!=="mathlib-backup")throw new Error("Неизвестный формат копии");
+  const entries=await unpack(j.entries),drafts=await unpack(j.drafts||[]);
+  if(entries.some(x=>x.id==null)||drafts.some(x=>typeof x.k!=="string"))
+   throw new Error("В копии отсутствуют обязательные идентификаторы");
+  d=await openDBSafe();
+  let addedE=0,addedD=0,skippedE=0,skippedD=0;
+  await new Promise((resolve,reject)=>{
+   let tx;
+   try{
+    tx=d.transaction(["entries","drafts"],"readwrite");
+    const merge=(name,key,items)=>{
+     const store=tx.objectStore(name);
+     items.forEach(item=>{
+      const q=store.get(item[key]);
+      q.onsuccess=()=>{
+       if(q.result){if(name==="entries")skippedE++;else skippedD++}
+       else{store.put(item);if(name==="entries")addedE++;else addedD++}
+      };
+      q.onerror=()=>{try{tx.abort()}catch(_){}};
+     });
+    };
+    merge("entries","id",entries);
+    merge("drafts","k",drafts);
+    tx.oncomplete=resolve;
+    tx.onerror=()=>reject(tx.error||new Error("Ошибка записи в базу"));
+    tx.onabort=()=>reject(tx.error||new Error("Восстановление отменено"));
+   }catch(e){reject(e)}
+  });
+  info.textContent="✓ Восстановлено. Добавлено: "+addedE+" записей и "+addedD+
+   " черновиков. Уже существовало и не перезаписывалось: "+skippedE+" записей и "+skippedD+
+   " черновиков. Прежние данные не удалены.";
+  if(typeof loadAll==="function")await loadAll();
+  if(typeof renderHome==="function")await renderHome();
+  if(typeof ch!=="undefined"&&ch&&typeof renderLib==="function")await renderLib();
+  if(typeof toast==="function")toast("Копия восстановлена ✓");
+ }catch(e){showError(e)}finally{if(d)d.close();setBusy(false);pick.value=""}
+};
+showCount();
 })();
 </script>
 </body>
