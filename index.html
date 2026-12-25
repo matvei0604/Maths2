@@ -416,7 +416,18 @@ const blobToURL=blob=>new Promise((resolve,reject)=>{
  if(!(blob instanceof Blob)){reject(new Error("Неизвестный формат изображения в базе"));return}
  const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.readAsDataURL(blob);
 });
-const pack=items=>Promise.all(items.map(async item=>({...item,blob:await blobToURL(item.blob)})));
+// Преобразуем записи строго по одной: не запускаем десятки FileReader одновременно.
+const appendPackedArray=async(parts,items,label)=>{
+ parts.push('[');
+ for(let i=0;i<items.length;i++){
+  const item=items[i];
+  const packed={...item,blob:await blobToURL(item.blob)};
+  if(i)parts.push(',');
+  parts.push(JSON.stringify(packed));
+  if(i%10===0){info.textContent='Подготовка копии: '+label+' '+(i+1)+' из '+items.length+'…';await new Promise(resolve=>setTimeout(resolve,0));}
+ }
+ parts.push(']');
+};
 const unpackBlob=async value=>{
  if(value==null)return null;
  if(typeof value!=="string"||!/^data:[^,]*;base64,/.test(value))throw new Error("Повреждённые данные изображения в копии");
@@ -426,10 +437,10 @@ const unpack=items=>Promise.all(items.map(async item=>{
  if(!item||typeof item!=="object"||Array.isArray(item))throw new Error("В копии найдена повреждённая запись");
  return {...item,blob:await unpackBlob(item.blob)};
 }));
-const download=file=>{
+const download=(file,fileName)=>{
  const url=URL.createObjectURL(file),a=document.createElement("a");
- a.href=url;a.download=file.name;a.style.display="none";document.body.appendChild(a);a.click();a.remove();
- setTimeout(()=>URL.revokeObjectURL(url),60000);
+ a.href=url;a.download=fileName;a.style.display="none";document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),120000);
 };
 const showCount=async()=>{
  let d;
@@ -442,13 +453,19 @@ make.onclick=async()=>{
  try{
   d=await openDBSafe();
   const x=await readAll(d,["entries","drafts"]);
-  const backup={format:"mathlib-backup",version:2,createdAt:new Date().toISOString(),
-   entries:await pack(x.entries),drafts:await pack(x.drafts)};
-  const file=new File([JSON.stringify(backup)],"mathlib-backup-"+new Date().toISOString().slice(0,10)+".json",{type:"application/json"});
+  // Собираем JSON по частям, не создавая вторую гигантскую строку JSON.stringify(всего объекта).
+  const parts=[];
+  parts.push('{"format":"mathlib-backup","version":2,"createdAt":',JSON.stringify(new Date().toISOString()),',"entries":');
+  await appendPackedArray(parts,x.entries,"записи");
+  parts.push(',"drafts":');
+  await appendPackedArray(parts,x.drafts,"черновики");
+  parts.push('}');
+  const file=new Blob(parts,{type:"application/json;charset=utf-8"});
   if(!file.size)throw new Error("Получился пустой файл");
-  download(file);
-  info.textContent="✓ Копия создана: "+x.entries.length+" записей и "+x.drafts.length+
-   " черновиков, включая фотографии. Файл находится в загрузках — прикрепите его к сообщению в Telegram.";
+  const fileName="mathlib-backup-"+new Date().toISOString().slice(0,10)+".json";
+  download(file,fileName);
+  info.textContent="✓ Копия подготовлена: "+x.entries.length+" записей и "+x.drafts.length+
+   " черновиков, включая фотографии. Если загрузка не началась, разрешите сайту скачивать файлы. Имя файла: "+fileName;
  }catch(e){showError(e)}finally{if(d)d.close();setBusy(false)}
 };
 load.onclick=()=>{if(!busy)pick.click()};
